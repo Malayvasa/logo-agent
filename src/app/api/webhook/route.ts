@@ -5,6 +5,7 @@ import { handleDone } from "@/lib/handle-done";
 import { isPublicHttpUrl } from "@/lib/auth";
 import { linearProjectName, repoUrlFragment, UNKNOWN_WEBSITE } from "@/lib/config";
 import { existingRunReason, type RunTrigger } from "@/lib/run-claim";
+import { fetchIssueProjectName } from "@/lib/issue-project";
 import type { LinearIssuePayload, LogoRequest } from "@/types";
 
 // Fast path dedup for webhooks that land on the same warm instance. It can't
@@ -345,16 +346,34 @@ async function handleCommentEvent(commentData: any): Promise<NextResponse> {
   const issueIdentifier = issue?.identifier;
   const issueTitle = issue?.title;
   const issueDescription = issue?.description;
-  const projectName = issue?.project?.name;
 
   if (!issueId || !issueTitle) {
     console.log("[webhook] Comment missing issue details, skipping");
     return NextResponse.json({ status: "skipped", reason: "missing issue details" });
   }
 
+  // Only comments on Logos tickets start a run. Linear's comment payload
+  // usually has no issue.project, so a missing name used to let comments on any
+  // ticket through (DES-4020, a Design Asks ticket, landed a junk asset on the
+  // CDN this way). Ask Linear when the payload doesn't say, and skip if that
+  // fails: a missed rerun can be redone, a wrong merge lands on master.
   const expectedProject = linearProjectName();
-  if (projectName && projectName !== expectedProject) {
-    console.log(`[webhook] Comment on non-${expectedProject} project "${projectName}", skipping`);
+  let projectName: string | null | undefined = issue?.project?.name;
+  if (!projectName) {
+    try {
+      projectName = await fetchIssueProjectName(issueId);
+    } catch (err) {
+      console.error(
+        `[webhook] Couldn't look up the project for ${issueIdentifier || issueId}, skipping comment:`,
+        err
+      );
+      return NextResponse.json({ status: "skipped", reason: "project lookup failed" });
+    }
+  }
+  if (projectName !== expectedProject) {
+    console.log(
+      `[webhook] Comment on ${issueIdentifier || issueId} in project "${projectName}", not "${expectedProject}", skipping`
+    );
     return NextResponse.json({ status: "skipped", reason: `not ${expectedProject} project` });
   }
 
