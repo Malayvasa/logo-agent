@@ -204,11 +204,13 @@ export async function processLogo(request: LogoRequest): Promise<string> {
         const result = await vectorize(candidate, { forceQuiver: request.forceQuiver });
         rawSvg = result.svgContent;
         vectorizedWith =
-          result.engine === "quiver"
-            ? request.forceQuiver
-              ? " (Quiver, requested by label)"
-              : " (Quiver, gradients detected)"
-            : "";
+          result.quiverReason === "label"
+            ? " (Quiver, requested by label)"
+            : result.quiverReason === "gradient"
+              ? " (Quiver, gradients detected)"
+              : result.quiverReason === "fallback"
+                ? " (Quiver, vectorizer.ai failed)"
+                : "";
         console.log(`[process-logo] Vectorized SVG received via ${result.engine} (${rawSvg.length} chars)`);
         break;
       } catch (err) {
@@ -265,7 +267,7 @@ export async function processLogo(request: LogoRequest): Promise<string> {
     );
 
     if (commentId) {
-      await updateComment(commentId, `**Logo Agent** processing **${slug}**\n\n✅ Vectorized to SVG\n✅ PR opened: ${prUrl}\n⏳ Merging...`);
+      await updateComment(commentId, `**Logo Agent** processing **${slug}**\n\n✅ Vectorized to SVG${vectorizedWith}\n✅ PR opened: ${prUrl}\n⏳ Merging...`);
     }
 
     // Step 5: Auto-merge. The PR isn't a review gate anymore — corrections

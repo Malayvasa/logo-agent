@@ -11,9 +11,14 @@ export class ImageFetchError extends Error {
 
 export type VectorizeEngine = "vectorizer" | "quiver";
 
+// Why Quiver ran: asked for by label, picked for gradients, or used because
+// vectorizer.ai failed (out of credits, 5xx, timeout, missing keys).
+export type QuiverReason = "label" | "gradient" | "fallback";
+
 interface VectorizeResult {
   svgContent: string;
   engine: VectorizeEngine;
+  quiverReason?: QuiverReason;
 }
 
 const VECTORIZER_API_ID =
@@ -23,6 +28,9 @@ const QUIVER_API_KEY = process.env.QUIVER_API_KEY;
 const QUIVER_MODEL = process.env.QUIVER_MODEL || "arrow-2";
 // Quiver usually answers in 10–40s but has taken ~2 min; the route allows 300s.
 const QUIVER_TIMEOUT_MS = 180_000;
+// vectorizer.ai answers in a few seconds. Capped so a hung call still leaves
+// room for the Quiver fallback inside the route's 300s.
+const VECTORIZER_TIMEOUT_MS = 60_000;
 const MIN_SIZE = 128;
 const UPSCALE_TARGET = 256;
 
@@ -80,23 +88,58 @@ export async function vectorize(
   // would trace them into flat bands. The check is best-effort: if AI Gateway
   // or Quiver isn't configured or errors, the logo still goes to vectorizer.ai.
   // A "quiver" label on the issue skips the check and asks for Quiver outright.
+  // The fallback runs both ways: if vectorizer.ai fails, Quiver gets a try.
   if (opts.forceQuiver && !QUIVER_API_KEY) {
     console.log(`[vectorize] Quiver requested by label but QUIVER_API_KEY is not set`);
   }
+  let quiverError: string | null = null;
   if (QUIVER_API_KEY && (opts.forceQuiver || (await hasGradient(originalPng)))) {
     try {
-      return { svgContent: await vectorizeWithQuiver(imageBuffer), engine: "quiver" };
+      return {
+        svgContent: await vectorizeWithQuiver(imageBuffer),
+        engine: "quiver",
+        quiverReason: opts.forceQuiver ? "label" : "gradient",
+      };
     } catch (err) {
-      console.log(
-        `[vectorize] Quiver failed, falling back to vectorizer.ai: ${err instanceof Error ? err.message : String(err)}`
-      );
+      quiverError = errorText(err);
+      console.log(`[vectorize] Quiver failed, falling back to vectorizer.ai: ${quiverError}`);
     }
   }
 
-  return {
-    svgContent: await vectorizeWithVectorizerAi(imageBuffer),
-    engine: "vectorizer",
-  };
+  let vectorizerError: string;
+  try {
+    return {
+      svgContent: await vectorizeWithVectorizerAi(imageBuffer),
+      engine: "vectorizer",
+    };
+  } catch (err) {
+    vectorizerError = errorText(err);
+  }
+
+  // vectorizer.ai failed. Try Quiver unless it already failed above (calling
+  // it twice would double the wait for the same answer) or isn't configured.
+  if (quiverError) {
+    throw new Error(`Quiver failed (${quiverError}), then vectorizer.ai failed (${vectorizerError})`);
+  }
+  if (!QUIVER_API_KEY) {
+    throw new Error(`${vectorizerError} (no Quiver fallback: QUIVER_API_KEY is not set)`);
+  }
+  console.log(`[vectorize] vectorizer.ai failed, falling back to Quiver: ${vectorizerError}`);
+  try {
+    return {
+      svgContent: await vectorizeWithQuiver(imageBuffer),
+      engine: "quiver",
+      quiverReason: "fallback",
+    };
+  } catch (err) {
+    throw new Error(
+      `vectorizer.ai failed (${vectorizerError}), then Quiver failed (${errorText(err)})`
+    );
+  }
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 async function hasGradient(png: Buffer): Promise<boolean> {
@@ -186,6 +229,7 @@ async function vectorizeWithVectorizerAi(imageBuffer: Buffer): Promise<string> {
       Authorization: `Basic ${auth}`,
     },
     body: formData,
+    signal: AbortSignal.timeout(VECTORIZER_TIMEOUT_MS),
   });
 
   if (!response.ok) {
