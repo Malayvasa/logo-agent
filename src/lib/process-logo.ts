@@ -8,6 +8,7 @@ import { fetchWithLinearAuth } from "./linear-fetch";
 import { labelIfWordmark } from "./wordmark-label";
 import { findEmbeddedRaster, embeddedRasterMessage } from "./svg-raster";
 import { claimRun } from "./run-claim";
+import { looksLikeHtml, svgDocumentProblem } from "./image-check";
 import {
   linearInReviewStateId,
   linearDoneStateId,
@@ -109,8 +110,9 @@ export async function processLogo(request: LogoRequest): Promise<string> {
     // candidate loop).
     if (request.svgContent) {
       console.log(`[process-logo] Using inline SVG from comment (${request.svgContent.length} chars)`);
-      if (!request.svgContent.includes("<svg") || !request.svgContent.includes("</svg>")) {
-        throw new Error("Provided content does not look like SVG markup");
+      const pasteProblem = svgDocumentProblem(request.svgContent);
+      if (pasteProblem) {
+        throw new Error(`Provided content isn't usable SVG markup: ${pasteProblem}`);
       }
       const raster = findEmbeddedRaster(request.svgContent);
       if (!raster) {
@@ -183,7 +185,20 @@ export async function processLogo(request: LogoRequest): Promise<string> {
             throw new ImageFetchError(`Failed to fetch SVG: ${response.status}`);
           }
           const svgContent = await response.text();
-          if (svgContent.includes("<svg") && svgContent.includes("</svg>")) {
+          // A site that redirects unknown paths to a landing page answers
+          // 200 with HTML, and that HTML often has an inline <svg> icon in
+          // it. That's how a web page was merged as trimble_connect.svg
+          // (Dec 20) and jade_note_mcp.svg (Dec 14). Skip to the next
+          // candidate.
+          // (The content decides, not the header: a real SVG served as
+          // text/html is still used.)
+          const isSvgDocument = !svgDocumentProblem(svgContent);
+          if (!isSvgDocument && looksLikeHtml(svgContent, response.headers.get("content-type"))) {
+            throw new ImageFetchError(
+              `Not an SVG: ${candidate} returned a web page (${response.headers.get("content-type") || "no content-type"})`
+            );
+          }
+          if (isSvgDocument) {
             // A PNG wrapped in <image> isn't a vector. For a comment attachment
             // this falls back to the issue's website (or surfaces to the
             // designer if there is none); for a favicon candidate it moves on

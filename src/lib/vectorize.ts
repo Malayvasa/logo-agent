@@ -1,13 +1,10 @@
 import sharp from "sharp";
 import { detectGradient } from "./detect-gradient";
 import { fetchWithLinearAuth } from "./linear-fetch";
+import { ImageFetchError } from "./image-fetch-error";
+import { assertNotHtml } from "./image-check";
 
-export class ImageFetchError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ImageFetchError";
-  }
-}
+export { ImageFetchError };
 
 export type VectorizeEngine = "vectorizer" | "quiver";
 
@@ -49,6 +46,9 @@ export async function vectorize(
     );
   }
   let imageBuffer: Buffer = Buffer.from(await imageResponse.arrayBuffer());
+  // A site that redirects unknown paths to a web page answers 200 with HTML.
+  // Say so plainly instead of letting sharp fail with a format error.
+  assertNotHtml(imageBuffer, imageResponse.headers.get("content-type"), faviconImageUrl);
 
   // Convert to PNG to ensure sharp can handle it (handles edge cases like ICO, WebP, etc.)
   try {
