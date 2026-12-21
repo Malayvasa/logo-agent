@@ -1,5 +1,6 @@
 import { executeTool } from "./composio";
 import { repoOwner, repoName, repoBranch, githubConnectedAccount } from "./config";
+import { assertCommittableSvg } from "./image-check";
 
 interface PrResult {
   prUrl: string;
@@ -105,6 +106,11 @@ export async function commitAndCreatePR(
   svgContent: string,
   issueIdentifier: string
 ): Promise<PrResult> {
+  // Every path that adds a logo (process-logo, backfill) ends here, so this is
+  // the one place a non-SVG can be stopped before it reaches master. It throws
+  // before any branch exists, so a failed check leaves nothing to clean up.
+  await assertCommittableSvg(svgContent, slug);
+
   const owner = repoOwner();
   const repo = repoName();
   const baseBranch = repoBranch();

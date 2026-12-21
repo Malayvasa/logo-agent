@@ -14,8 +14,14 @@ export async function fetchFavicon(
   // Strategy 1: Parse HTML for icons
   console.log(`[fetch-favicon] Fetching HTML from ${origin}`);
   let htmlIcons: { href: string; size: number }[] = [];
+  // Where the site actually landed. connect.trimble.com redirects to
+  // www.trimble.com/en/products/trimble-connect, and that page's relative icon
+  // links (/favicons/favicon.svg) only exist on www.trimble.com.
+  let finalOrigin = origin;
   try {
-    htmlIcons = await findIconsFromHtml(origin);
+    const page = await findIconsFromHtml(origin);
+    htmlIcons = page.icons;
+    finalOrigin = page.finalOrigin;
   } catch (err) {
     console.log(`[fetch-favicon] HTML parsing failed: ${err}`);
   }
@@ -36,21 +42,26 @@ export async function fetchFavicon(
     "/apple-touch-icon-precomposed.png",
   ];
 
-  for (const path of commonPaths) {
-    try {
-      const testUrl = `${origin}${path}`;
-      const res = await fetch(testUrl, { method: "HEAD", redirect: "follow" });
-      if (res.ok) {
-        const contentType = res.headers.get("content-type") || "";
-        if (contentType.startsWith("image/")) {
-          if (!candidates.includes(testUrl)) {
-            console.log(`[fetch-favicon] Common path candidate: ${testUrl}`);
-            candidates.push(testUrl);
+  // Try the site we landed on first; the original host can answer every path
+  // with a redirect to a web page, which the image/* check below skips.
+  const origins = finalOrigin === origin ? [origin] : [finalOrigin, origin];
+  for (const base of origins) {
+    for (const path of commonPaths) {
+      try {
+        const testUrl = `${base}${path}`;
+        const res = await fetch(testUrl, { method: "HEAD", redirect: "follow" });
+        if (res.ok) {
+          const contentType = res.headers.get("content-type") || "";
+          if (contentType.startsWith("image/")) {
+            if (!candidates.includes(testUrl)) {
+              console.log(`[fetch-favicon] Common path candidate: ${testUrl}`);
+              candidates.push(testUrl);
+            }
           }
         }
+      } catch {
+        // continue to next path
       }
-    } catch {
-      // continue to next path
     }
   }
 
@@ -74,13 +85,26 @@ export async function fetchFavicon(
 
 async function findIconsFromHtml(
   origin: string
-): Promise<{ href: string; size: number }[]> {
+): Promise<{ icons: { href: string; size: number }[]; finalOrigin: string }> {
   const res = await fetch(origin, {
     redirect: "follow",
     headers: { "User-Agent": "Mozilla/5.0 (compatible; LogoAgent/1.0)" },
   });
 
-  if (!res.ok) return [];
+  // Relative hrefs resolve against the page they came from, i.e. the URL we
+  // ended up on after redirects, not the one we asked for.
+  const pageUrl = res.url || origin;
+  let finalOrigin = origin;
+  try {
+    finalOrigin = new URL(pageUrl).origin;
+  } catch {
+    // keep the original origin
+  }
+  if (finalOrigin !== origin) {
+    console.log(`[fetch-favicon] ${origin} redirected to ${pageUrl}`);
+  }
+
+  if (!res.ok) return { icons: [], finalOrigin };
 
   const html = await res.text();
 
@@ -111,7 +135,7 @@ async function findIconsFromHtml(
     // Resolve relative URLs
     let fullUrl: string;
     try {
-      fullUrl = new URL(href, origin).href;
+      fullUrl = new URL(href, pageUrl).href;
     } catch {
       continue;
     }
@@ -122,7 +146,7 @@ async function findIconsFromHtml(
     candidates.push({ href: fullUrl, size, isAppleTouch });
   }
 
-  if (candidates.length === 0) return [];
+  if (candidates.length === 0) return { icons: [], finalOrigin };
 
   // Sort: largest first, prefer regular favicon over apple-touch
   candidates.sort((a, b) => {
@@ -136,5 +160,8 @@ async function findIconsFromHtml(
     `[fetch-favicon] Found ${candidates.length} icon candidates from HTML`
   );
 
-  return candidates.map((c) => ({ href: c.href, size: c.size }));
+  return {
+    icons: candidates.map((c) => ({ href: c.href, size: c.size })),
+    finalOrigin,
+  };
 }
